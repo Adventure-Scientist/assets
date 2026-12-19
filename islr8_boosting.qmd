@@ -1,0 +1,972 @@
+---
+title: "ISLR8"
+author: "kam"
+format: html
+editor: visual
+---
+
+## PRS_Lecture
+
+```{r}
+
+set.seed(42)
+
+
+# ============================================================
+# LAB 01: BERNOULLI DISTRIBUTION
+# ============================================================
+
+# A single allele can be present (1) or absent (0).
+# p represents the probability of observing the effect allele.
+
+p <- 0.30
+n <- 10000
+
+allele <- rbinom(n, size = 1, prob = p)
+
+# Theoretical expectation and variance:
+# E[X]   = p
+# Var(X) = p * (1 - p)
+
+data.frame(
+  statistic = c("Mean", "Variance"),
+  theoretical = c(p, p * (1 - p)),
+  observed = c(mean(allele), var(allele))
+)
+
+# Why?
+# A Bernoulli variable represents ONE allele.
+# A diploid genotype contains TWO alleles.
+
+
+```
+
+```{r}
+
+# ============================================================
+# LAB 02: BINOMIAL DISTRIBUTION, HWE AND MAF
+# ============================================================
+
+# Under HWE, the two alleles are independent Bernoulli draws.
+# Therefore, genotype dosage follows Binomial(2, p).
+
+p <- 0.30
+
+G <- rbinom(n, size = 2, prob = p)
+
+# Possible genotypes: 0, 1 and 2 effect alleles.
+
+data.frame(
+  genotype = 0:2,
+  theoretical = dbinom(0:2, size = 2, prob = p),
+  observed = as.numeric(
+    prop.table(table(factor(G, levels = 0:2)))
+  )
+)
+
+# Expected genotype mean and variance:
+# E[G]   = 2p
+# Var(G) = 2p(1-p)
+
+data.frame(
+  statistic = c("Mean", "Variance"),
+  theoretical = c(2 * p, 2 * p * (1 - p)),
+  observed = c(mean(G), var(G))
+)
+
+# Estimate effect allele frequency directly from genotypes.
+
+EAF <- mean(G) / 2
+MAF <- min(EAF, 1 - EAF)
+
+EAF
+MAF
+
+# Visualize how MAF determines theoretical genotype variance.
+
+p_grid <- seq(0, 0.5, length.out = 100)
+
+plot(
+  p_grid,
+  2 * p_grid * (1 - p_grid),
+  type = "l",
+  lwd = 3,
+  xlab = "Minor allele frequency",
+  ylab = "Genotype variance",
+  main = "MAF versus SNP variance"
+)
+
+# Interpretation:
+# Genotype variance is maximized when p = 0.5.
+# Rare alleles generally have lower genotype variance.
+
+
+```
+
+```{r}
+
+# ============================================================
+# LAB 03: ADDITIVE POLYGENIC RISK SCORE
+# ============================================================
+
+# A PRS is the weighted sum of effect allele dosages.
+# S = sum(w_j * g_j)
+
+w <- c(0.20, -0.10, 0.05)
+
+# First example from our introductory laboratory.
+
+g <- c(2, 1, 2)
+
+sum(w * g)  # 0.40
+
+# Second example from the lecture PDF.
+
+g <- c(2, 0, 1)
+
+contribution <- w * g
+PRS_person <- sum(contribution)
+
+data.frame(
+  SNP = 1:3,
+  weight = w,
+  genotype = g,
+  contribution = contribution
+)
+
+PRS_person  # 0.45
+
+barplot(
+  contribution,
+  names.arg = paste0("SNP", 1:3),
+  main = "Individual SNP contributions to PRS",
+  ylab = "Weight x genotype"
+)
+
+# Interpretation:
+# Each allele contributes its assigned weight.
+# Negative weights reduce the score.
+# No interactions are included in this additive model.
+
+```
+
+```{r}
+
+
+# ============================================================
+# LAB 04: PRS EXPECTATION AND VARIANCE
+# ============================================================
+
+# Assume HWE and no LD between variants.
+
+p <- c(0.30, 0.50, 0.10)
+w <- c(0.20, -0.10, 0.05)
+
+# Theoretical population mean:
+# E[S] = sum(2 * w * p)
+
+PRS_mean <- sum(2 * w * p)
+
+# Theoretical population variance:
+# Var(S) = sum(w^2 * 2p(1-p))
+# This expression assumes zero covariance between SNPs.
+
+PRS_var <- sum(w^2 * 2 * p * (1 - p))
+PRS_sd <- sqrt(PRS_var)
+
+c(
+  mean = PRS_mean,       # 0.03
+  variance = PRS_var,   # 0.02225
+  SD = PRS_sd
+)
+
+# Simulate genotypes for 10,000 individuals.
+
+G <- sapply(
+  p,
+  function(pj) rbinom(n, size = 2, prob = pj)
+)
+
+# Rows = individuals
+# Columns = SNPs
+
+dim(G)
+head(G)
+
+# Matrix multiplication scores every individual.
+
+PRS <- drop(G %*% w)
+
+# Validate theoretical versus observed moments.
+
+data.frame(
+  statistic = c("Mean", "Variance", "SD"),
+  theoretical = c(PRS_mean, PRS_var, PRS_sd),
+  observed = c(mean(PRS), var(PRS), sd(PRS))
+)
+
+# General variance formula, including LD:
+# Var(S) = w' * Cov(G) * w
+
+PRS_var_general <- drop(t(w) %*% cov(G) %*% w)
+
+c(
+  direct_variance = var(PRS),
+  matrix_variance = PRS_var_general
+)
+
+# These two calculations must agree.
+
+stopifnot(
+  isTRUE(all.equal(var(PRS), PRS_var_general))
+)
+
+# Interpretation:
+# The covariance matrix automatically includes LD.
+# The independent-SNP formula omits those covariance terms.
+
+```
+
+```{r}
+
+
+
+
+# ============================================================
+# LAB 05: CENTRAL LIMIT THEOREM
+# ============================================================
+
+# Observe how the sum of many independent SNPs
+# approaches a normal distribution.
+
+p <- 0.30
+
+# Equal SNP weights and equal allele frequencies are used
+# here to isolate the central limit theorem.
+
+variant_counts <- c(1, 3, 10, 300)
+
+old_par <- par(mfrow = c(2, 2))
+
+for (m in variant_counts) {
+
+  # Sum of m independent Binomial(2, p) variables
+  # is equivalent to Binomial(2*m, p).
+
+  score <- rbinom(n, size = 2 * m, prob = p)
+
+  # Standardize to mean zero and SD one.
+
+  score_z <- as.numeric(scale(score))
+
+  hist(
+    score_z,
+    breaks = 30,
+    probability = TRUE,
+    xlim = c(-4, 4),
+    main = paste(m, "SNPs"),
+    xlab = "Standardized score"
+  )
+
+  curve(
+    dnorm(x),
+    from = -4,
+    to = 4,
+    add = TRUE,
+    col = "red",
+    lwd = 2
+  )
+}
+
+par(old_par)
+
+# Interpretation:
+# One SNP produces only three possible dosages.
+# Many independent small contributions approach normality.
+# Real PRS can deviate from normality because of LD,
+# unequal weights or large-effect variants.
+
+```
+
+```{r}
+
+
+
+# ============================================================
+# LAB 06: STANDARDIZATION AND PERCENTILES
+# ============================================================
+
+# Standardization expresses a score relative to
+# its population mean and standard deviation.
+
+PRS_z <- as.numeric(scale(PRS))
+
+c(
+  mean = mean(PRS_z),
+  SD = sd(PRS_z)
+)
+
+# Standardize the hypothetical person from Lab 03.
+
+person_z <- (PRS_person - PRS_mean) / PRS_sd
+
+person_z  # Approximately 2.82 SD above the mean.
+
+# Normal-distribution percentile.
+# This is appropriate only if the score is approximately
+# normally distributed.
+
+pnorm(person_z)
+
+# Upper-tail probability under normality.
+
+pnorm(person_z, lower.tail = FALSE)
+
+# Empirical percentile using our simulated population.
+# More appropriate for this discrete three-SNP score.
+
+mean(PRS <= PRS_person)
+
+# Proportion strictly above this person's score.
+
+mean(PRS > PRS_person)
+
+# Threshold for the upper 5% of a normal distribution.
+
+qnorm(0.95)  # Approximately 1.645
+
+# Empirical 95th percentile of the actual PRS.
+
+quantile(PRS, probs = 0.95)
+
+# Interpretation:
+# Standardization does not automatically create normality.
+# A z-score and a percentile are different concepts.
+
+
+```
+
+```{r}
+
+
+
+# ============================================================
+# LAB 07: COVARIANCE, CORRELATION AND REGRESSION
+# ============================================================
+
+# Simulate one SNP and a continuous phenotype.
+# The true per-allele effect is 0.30.
+
+G_cont <- rbinom(n, size = 2, prob = 0.30)
+
+Y_cont <- 2 + 0.30 * G_cont + rnorm(n)
+
+# Calculate the marginal OLS coefficient manually.
+
+cov_GY <- cov(G_cont, Y_cont)
+var_G <- var(G_cont)
+
+beta_manual <- cov_GY / var_G
+
+# Intercept = mean(Y) - beta * mean(G)
+
+intercept_manual <- mean(Y_cont) -
+  beta_manual * mean(G_cont)
+
+# Compare with ordinary linear regression.
+
+fit_linear <- lm(Y_cont ~ G_cont)
+
+coef(fit_linear)
+
+c(
+  intercept_manual = intercept_manual,
+  beta_manual = beta_manual
+)
+
+# Validate the covariance/variance formula.
+
+stopifnot(
+  isTRUE(all.equal(
+    unname(coef(fit_linear)[2]),
+    beta_manual
+  ))
+)
+
+# Pearson correlation standardizes covariance.
+
+r <- cor(G_cont, Y_cont)
+
+r
+r^2
+
+# For simple linear regression with an intercept:
+# R-squared equals the squared Pearson correlation.
+
+summary(fit_linear)$r.squared
+
+plot(
+  jitter(G_cont),
+  Y_cont,
+  pch = 20,
+  cex = 0.3,
+  xlab = "Genotype dosage",
+  ylab = "Continuous phenotype",
+  main = "Marginal SNP association"
+)
+
+abline(fit_linear, col = "red", lwd = 3)
+
+# Interpretation:
+# Beta measures change in phenotype per allele.
+# Correlation measures standardized association.
+# R-squared measures the proportion of sample variance
+# explained by this simple linear regression.
+
+
+```
+
+```{r}
+
+
+# ============================================================
+# LAB 08: BINARY PHENOTYPES AND LOGISTIC REGRESSION
+# ============================================================
+
+# Hypothetical dataset:
+# Genotype 0: 25% cases
+# Genotype 1: 50% cases
+# Genotype 2: 75% cases
+
+G_binary <- rep(0:2, each = 4)
+
+Y_binary <- c(
+  0, 0, 0, 1,
+  0, 0, 1, 1,
+  0, 1, 1, 1
+)
+
+table(G_binary, Y_binary)
+
+# Estimate allele frequency.
+
+EAF <- mean(G_binary) / 2
+
+# Observed versus theoretical HWE genotype variance.
+
+c(
+  EAF = EAF,
+  observed_variance = var(G_binary),
+  HWE_variance = 2 * EAF * (1 - EAF)
+)
+
+# A. Linear probability model.
+
+fit_lpm <- lm(Y_binary ~ G_binary)
+
+coef(fit_lpm)
+
+# Calculate the slope manually.
+
+cov(G_binary, Y_binary) / var(G_binary)
+
+# Expected slope: 0.25
+
+# B. Logistic regression.
+
+fit_logistic <- glm(
+  Y_binary ~ G_binary,
+  family = binomial(link = "logit")
+)
+
+coef(fit_logistic)
+
+# Logistic beta is on the log-odds scale.
+
+beta_logistic <- unname(coef(fit_logistic)[2])
+
+OR <- exp(beta_logistic)
+
+c(
+  beta = beta_logistic,  # Approximately 1.0986
+  OR = OR                # Approximately 3
+)
+
+# Predicted disease probabilities for each genotype.
+
+new_data <- data.frame(G_binary = 0:2)
+
+data.frame(
+  genotype = 0:2,
+  linear_probability = predict(fit_lpm, new_data),
+  logistic_probability = predict(
+    fit_logistic,
+    new_data,
+    type = "response"
+  )
+)
+
+# Interpretation:
+# Linear beta = change in probability.
+# Logistic beta = change in log odds.
+# exp(logistic beta) = odds ratio.
+#
+# The two models happen to fit the same probabilities
+# in this deliberately constructed example.
+# This is not generally true.
+
+
+```
+
+```{r}
+
+
+# ============================================================
+# LAB 09: Z-STATISTICS, P-VALUES AND CHI-SQUARE
+# ============================================================
+
+# A GWAS typically reports an estimated beta and SE.
+# Their ratio produces a Wald Z-statistic.
+
+beta_hat <- 0.20
+SE <- 0.05
+
+Z <- beta_hat / SE
+
+# Convert Z to a chi-square statistic with 1 df.
+
+chi2 <- Z^2
+
+# Calculate the two-sided normal p-value.
+
+p_from_Z <- 2 * pnorm(
+  abs(Z),
+  lower.tail = FALSE
+)
+
+# Calculate the equivalent chi-square p-value.
+
+p_from_chi2 <- pchisq(
+  chi2,
+  df = 1,
+  lower.tail = FALSE
+)
+
+data.frame(
+  beta = beta_hat,
+  SE = SE,
+  Z = Z,
+  chi2 = chi2,
+  p_normal = p_from_Z,
+  p_chi_square = p_from_chi2
+)
+
+# Reverse the calculation: p-value -> chi-square.
+
+qchisq(
+  p_from_Z,
+  df = 1,
+  lower.tail = FALSE
+)
+
+# Extract Wald statistics from logistic regression.
+
+summary(fit_logistic)$coefficients
+
+# Demonstrate why the null chi-square mean is 1.
+
+Z_null <- rnorm(100000)
+
+chi2_null <- Z_null^2
+
+c(
+  mean = mean(chi2_null),
+  variance = var(chi2_null),
+  median = median(chi2_null)
+)
+
+# Theoretical values:
+# Mean = 1
+# Variance = 2
+# Median = approximately 0.4549
+
+hist(
+  chi2_null,
+  breaks = 100,
+  probability = TRUE,
+  xlim = c(0, 10),
+  main = "Chi-square distribution: 1 df",
+  xlab = "Chi-square statistic"
+)
+
+curve(
+  dchisq(x, df = 1),
+  from = 0.01,
+  to = 10,
+  add = TRUE,
+  col = "red",
+  lwd = 2
+)
+
+# Interpretation:
+# Squaring a standard normal variable produces
+# a chi-square variable with one degree of freedom.
+# Z^2 loses the direction of the association.
+
+
+```
+
+```{r}
+
+
+# ============================================================
+# LAB 10: GENOMIC INFLATION FACTOR (LAMBDA GC)
+# ============================================================
+
+# Lambda GC compares the observed median chi-square
+# with the expected median under the null.
+
+lambda_gc <- function(chi2) {
+
+  median(chi2) / qchisq(0.5, df = 1)
+
+}
+
+# Function from the lecture: calculate lambda from p-values.
+
+lambda_gc_from_p <- function(p) {
+
+  stat <- qchisq(
+    p,
+    df = 1,
+    lower.tail = FALSE
+  )
+
+  median(stat) / qchisq(0.5, df = 1)
+
+}
+
+# A. Well-calibrated null GWAS.
+
+Z_null <- rnorm(100000)
+
+lambda_gc(Z_null^2)  # Approximately 1.
+
+# B. Inflated GWAS statistics.
+
+Z_inflated <- sqrt(1.5) * Z_null
+
+lambda_gc(Z_inflated^2)  # Approximately 1.5.
+
+# C. Calculate lambda from p-values.
+
+p_values <- 2 * pnorm(
+  abs(Z_inflated),
+  lower.tail = FALSE
+)
+
+lambda_gc_from_p(p_values)
+
+# Interpretation:
+# Lambda > 1 indicates inflation.
+# It does NOT identify the cause.
+# Real polygenic signal can also inflate lambda.
+
+
+
+```
+
+```{r}
+
+# ============================================================
+# LAB 11: LINKAGE DISEQUILIBRIUM AND LD SCORES
+# ============================================================
+
+# A. Haplotype probabilities.
+
+haplotypes <- c(
+  AB = 0.45,
+  Ab = 0.05,
+  aB = 0.05,
+  ab = 0.45
+)
+
+p_A <- unname(haplotypes["AB"] + haplotypes["Ab"])
+p_B <- unname(haplotypes["AB"] + haplotypes["aB"])
+
+# D is the difference between observed joint probability
+# and the probability expected under independence.
+
+D <- unname(haplotypes["AB"]) - p_A * p_B
+
+# Standardize D to obtain Pearson correlation.
+
+r_LD <- D / sqrt(
+  p_A * (1 - p_A) * p_B * (1 - p_B)
+)
+
+r2_LD <- r_LD^2
+
+c(
+  D = D,          # 0.20
+  r = r_LD,       # 0.80
+  r2 = r2_LD      # 0.64
+)
+
+# B. Construct a three-SNP correlation matrix.
+
+R <- matrix(
+  c(
+    1.0, 0.9, 0.5,
+    0.9, 1.0, 0.6,
+    0.5, 0.6, 1.0
+  ),
+  nrow = 3,
+  byrow = TRUE
+)
+
+# Square each individual correlation.
+# R^2 is element-wise squaring, NOT matrix multiplication.
+
+R2 <- R^2
+
+# LD score = sum of squared correlations, including self.
+
+LD_true <- rowSums(R2)
+
+R2
+
+LD_true  # 2.06, 2.17, 1.61
+
+heatmap(
+  R2,
+  Rowv = NA,
+  Colv = NA,
+  scale = "none",
+  main = "Squared LD correlation matrix"
+)
+
+# C. Demonstrate how a noncausal SNP tags a causal SNP.
+
+beta_causal <- 0.20
+r_tag <- 0.80
+
+beta_marginal <- r_tag * beta_causal
+
+beta_marginal  # 0.16
+
+# Assumes standardized genotypes and one causal SNP.
+
+# D. Estimate LD using a finite reference panel.
+# Correlated Gaussian variables are used here as
+# a simplified mathematical model of genotype correlation.
+
+n_ref <- 500
+
+G_ref <- matrix(
+  rnorm(n_ref * 3),
+  nrow = n_ref
+) %*% chol(R)
+
+r2_sample <- cor(G_ref)^2
+
+# Correct upward finite-sample bias in squared correlation.
+
+r2_corrected <- r2_sample -
+  (1 - r2_sample) / (n_ref - 2)
+
+diag(r2_corrected) <- 1
+
+data.frame(
+  SNP = 1:3,
+  true_LD = LD_true,
+  sample_LD = rowSums(r2_sample),
+  corrected_LD = rowSums(r2_corrected)
+)
+
+# Interpretation:
+# LD scores quantify genetic tagging.
+# LD scores do not count causal variants.
+# Ancestry-matched reference data are important.
+
+
+```
+
+```{r}
+
+
+# ============================================================
+# LAB 12: LD SCORE REGRESSION
+# ============================================================
+
+# Central LDSC equation:
+#
+# E[chi2] = 1 + (N * h2 / M) * LD_score + Na
+#
+# Intercept = 1 + Na
+# Slope     = N * h2 / M
+
+N <- 100000
+M <- 1000000
+h2 <- 0.40
+Na <- 0.10
+
+true_slope <- N * h2 / M
+true_intercept <- 1 + Na
+
+c(
+  slope = true_slope,           # 0.04
+  intercept = true_intercept    # 1.10
+)
+
+# A. Simulate LD scores for 50,000 tested SNPs.
+
+n_snps <- 50000
+
+LD_score <- 1 + rgamma(
+  n_snps,
+  shape = 3,
+  scale = 4
+)
+
+# B. Calculate the expected chi-square for each SNP.
+
+expected_chi2 <- true_intercept +
+  true_slope * LD_score
+
+# Generate Z statistics with the required second moment.
+# E[Z^2] equals Var(Z) when E[Z] = 0.
+
+Z <- rnorm(
+  n_snps,
+  mean = 0,
+  sd = sqrt(expected_chi2)
+)
+
+chi2 <- Z^2
+
+# C. Fit an educational LDSC-style regression.
+
+fit_ldsc <- lm(chi2 ~ LD_score)
+
+summary(fit_ldsc)
+
+# D. Recover heritability and inflation.
+
+estimated_slope <- unname(coef(fit_ldsc)[2])
+
+estimated_intercept <- unname(coef(fit_ldsc)[1])
+
+estimated_h2 <- estimated_slope * M / N
+
+estimated_Na <- estimated_intercept - 1
+
+data.frame(
+  parameter = c(
+    "Slope",
+    "Intercept",
+    "SNP heritability",
+    "LD-independent inflation"
+  ),
+  truth = c(
+    true_slope,
+    true_intercept,
+    h2,
+    Na
+  ),
+  estimate = c(
+    estimated_slope,
+    estimated_intercept,
+    estimated_h2,
+    estimated_Na
+  )
+)
+
+# E. Visualize the regression.
+
+plot(
+  LD_score,
+  chi2,
+  pch = 20,
+  cex = 0.3,
+  col = adjustcolor("gray40", alpha.f = 0.2),
+  xlab = "LD score",
+  ylab = "Chi-square statistic",
+  main = "LD score regression"
+)
+
+abline(
+  fit_ldsc,
+  col = "blue",
+  lwd = 3
+)
+
+abline(
+  a = true_intercept,
+  b = true_slope,
+  col = "red",
+  lty = 2,
+  lwd = 2
+)
+
+legend(
+  "topright",
+  legend = c("Estimated", "True"),
+  col = c("blue", "red"),
+  lty = c(1, 2),
+  lwd = 2
+)
+
+# F. Demonstrate inflation without confounding.
+
+# Set Na = 0 while increasing GWAS sample size.
+# Polygenic signal increases, but the theoretical
+# LDSC intercept remains at 1.
+
+N_values <- c(10000, 50000, 100000, 500000)
+
+inflation_results <- do.call(
+  rbind,
+  lapply(N_values, function(N_i) {
+
+    expected <- 1 + (N_i * h2 / M) * LD_score
+
+    Z_i <- rnorm(
+      n_snps,
+      sd = sqrt(expected)
+    )
+
+    chi2_i <- Z_i^2
+
+    fit_i <- lm(chi2_i ~ LD_score)
+
+    data.frame(
+      N = N_i,
+      lambda_GC = lambda_gc(chi2_i),
+      intercept = unname(coef(fit_i)[1]),
+      estimated_h2 = unname(coef(fit_i)[2]) * M / N_i
+    )
+
+  })
+)
+
+inflation_results
+
+# Interpretation:
+# Increasing sample size can increase genomic inflation
+# even when confounding is absent.
+#
+# Polygenicity changes the LDSC slope.
+# LD-independent inflation changes the intercept.
+#
+# IMPORTANT:
+# This is a simplified educational OLS simulation.
+# Production LDSC uses regression weights, reference LD,
+# SNP filtering and block-jackknife standard errors.
+
+
+# ============================================================
+# END OF CONSOLIDATED LABORATORY — PAGE 13
+# ============================================================
+
+```

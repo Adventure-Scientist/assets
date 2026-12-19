@@ -1,0 +1,522 @@
+---
+title: "gam_glm"
+author: "Kam"
+format: html
+editor: visual
+---
+
+## Quarto
+
+this will go though the same sets of code with null, glm, gam, , pca glm , svm , mlp and deep mlp
+
+```{r}
+library(mgcv)
+library(recipes)
+library(ggplot2)
+library(brulee)
+stopifnot(torch::torch_is_installed())
+set.seed(2026)
+theme_set(theme_minimal(base_size = 12))
+```
+
+```{r}
+
+
+boston_data <- ISLR2::Boston
+boston_data <- boston_data[, c("medv", "rm", "nox", "dis", "age", "ptratio")]
+colSums(is.na(boston_data))
+boston_data <- na.omit(boston_data)
+set.seed(2026)
+outer_split <- rsample::initial_split(boston_data, prop = .8, strata = medv)
+development_data <- rsample::training(outer_split)
+test_data <- rsample::testing(outer_split)
+inner_split <- rsample::initial_split(development_data, prop = .75, strata = medv)
+training_data <- rsample::training(inner_split)
+validation_data <- rsample::testing(inner_split)
+
+str(training_data)
+summary(training_data)
+c(train = nrow(training_data), validation = nrow(validation_data), test = nrow(test_data))
+stopifnot(!anyNA(training_data), !anyNA(validation_data))
+```
+
+```{r}
+# null model 
+null_model <- glm(medv ~ 1, data = training_data,
+                  family = gaussian())
+glm_model <- glm(medv ~ rm + nox + dis + age + ptratio, data = training_data, family = gaussian())
+summary(null_model)
+summary(glm_model)
+
+ols_model <- lm(medv ~ rm + nox + dis + age + ptratio, data = training_data)
+all.equal(coef(ols_model), coef(glm_model))
+confint(ols_model)
+anova(ols_model)
+plot(ols_model, which = 1) 
+
+
+```
+
+```{r}
+# general addetive model 
+
+gam_model <- gam(medv ~ s(rm, k = 5) + s(nox, k = 5), + dis + age + ptratio, data = training_data, family = gaussian(), method = "REML")
+summary(gam_model)
+
+plot(gam_model, pages = 1, shade = TRUE, residuals = TRUE)
+gam.check(gam_model, k.rep = 100)
+
+```
+
+```{r}
+pca_fit <- prcomp(training_data[, c("rm", "nox", "dis", "age", "ptratio")], center = TRUE, scale. = TRUE)
+summary(pca_fit)
+round(pca_fit$rotation[, 1:2], 3)
+variance_explained <- pca_fit$sdev^2 / sum(pca_fit$sdev^2)
+barplot(100 * variance_explained,
+        names.arg = paste0("PC", seq_along(variance_explained)),
+        ylab = "Training variance explained (%)")
+training_pc <- as.data.frame(predict(pca_fit, newdata = training_data[, c("rm", "nox", "dis", "age", "ptratio")]))
+training_pc$medv <- training_data$medv
+ggplot(training_pc, aes(PC1, PC2, colour = medv)) +
+  geom_point(alpha = .65) + labs(colour = "medv")
+pcr_model <- glm(medv ~ PC1 + PC2, data = training_pc,
+                 family = gaussian())
+summary(pcr_model)
+
+```
+
+# linear , radial and polynomial SVM 
+
+```{r}
+
+set.seed(2026)
+svm_linear <- e1071::svm(medv ~ rm + nox + dis + age + ptratio, data = training_data,
+                        kernel = "linear", cost = 1, scale = TRUE, epsilon = .1)
+svm_radial <- e1071::svm(medv ~ rm + nox + dis + age + ptratio, data = training_data,
+                        kernel = "radial", cost = 1, gamma = .2,
+                        scale = TRUE, epsilon = .1)
+svm_poly <- e1071::svm(medv ~ rm + nox + dis + age + ptratio, data = training_data,
+                      kernel = "polynomial", cost = 1,
+                      degree = 2, gamma = .2, coef0 = 1,
+                      scale = TRUE, epsilon = .1)
+summary(svm_linear)
+summary(svm_radial)
+summary(svm_poly)
+head(predict(svm_radial, newdata = validation_data))
+
+```
+
+# neural network - shallow and deep 
+
+```{r}
+network_recipe <- recipe(medv ~ rm + nox + dis + age + ptratio, data = training_data) |>
+  step_normalize(recipes::all_numeric_predictors())
+
+set.seed(2026)
+torch::torch_manual_seed(2026)
+shallow_net <- brulee_mlp(
+  network_recipe, data = training_data,
+  hidden_units = 8L, activation = "relu",
+  epochs = 60L, optimizer = "ADAMw",
+  learn_rate = .01, batch_size = 32L, penalty = .001,
+  validation = 0, stop_iter = 61L, device = "cpu"
+)
+
+set.seed(2026)
+torch::torch_manual_seed(2026)
+deep_net <- brulee_mlp_two_layer(
+  network_recipe, data = training_data,
+  hidden_units = 12L, hidden_units_2 = 6L,
+  activation = "relu", activation_2 = "relu",
+  epochs = 60L, optimizer = "ADAMw",
+  learn_rate = .01, batch_size = 32L, penalty = .001,
+  validation = 0, stop_iter = 61L, device = "cpu"
+)
+summary(shallow_net)
+summary(deep_net)
+autoplot(shallow_net)
+autoplot(deep_net)
+
+
+```
+
+```{r}
+
+stopifnot(length(shallow_net$loss) >= 61L)
+shallow_epoch10 <- predict(shallow_net, new_data = validation_data[, c("rm", "nox", "dis", "age", "ptratio")], type = "numeric", epoch = 10L)$.pred
+shallow_epoch30 <- predict(shallow_net, new_data = validation_data[, c("rm", "nox", "dis", "age", "ptratio")], type = "numeric", epoch = 30L)$.pred
+shallow_epoch60 <- predict(shallow_net, new_data = validation_data[, c("rm", "nox", "dis", "age", "ptratio")], type = "numeric", epoch = 60L)$.pred
+
+shallow_epochs <- data.frame(Epoch = c(10L, 30L, 60L),
+  RMSE = c(
+    yardstick::rmse_vec(validation_data$medv, shallow_epoch10, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$medv, shallow_epoch30, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$medv, shallow_epoch60, na_rm = FALSE)))
+stopifnot(all(is.finite(shallow_epochs$RMSE)))
+shallow_epochs
+shallow_epoch <- shallow_epochs$Epoch[which.min(shallow_epochs$RMSE)]
+shallow_epoch
+plot(shallow_epochs$Epoch, shallow_epochs$RMSE, type = "b", pch = 19, xlab = "Epoch", ylab = "Validation RMSE")
+abline(v = shallow_epoch, col = "red", lty = 2)
+
+```
+
+```{r}
+stopifnot(length(deep_net$loss) >= 61L)
+deep_epoch10 <- predict(deep_net, new_data = validation_data[, c("rm", "nox", "dis", "age", "ptratio")], type = "numeric", epoch = 10L)$.pred
+deep_epoch30 <- predict(deep_net, new_data = validation_data[, c("rm", "nox", "dis", "age", "ptratio")], type = "numeric", epoch = 30L)$.pred
+deep_epoch60 <- predict(deep_net, new_data = validation_data[, c("rm", "nox", "dis", "age", "ptratio")], type = "numeric", epoch = 60L)$.pred
+
+deep_epochs <- data.frame(Epoch = c(10L, 30L, 60L),
+  RMSE = c(
+    yardstick::rmse_vec(validation_data$medv, deep_epoch10, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$medv, deep_epoch30, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$medv, deep_epoch60, na_rm = FALSE)))
+stopifnot(all(is.finite(deep_epochs$RMSE)))
+deep_epochs
+deep_epoch <- deep_epochs$Epoch[which.min(deep_epochs$RMSE)]
+deep_epoch
+plot(deep_epochs$Epoch, deep_epochs$RMSE, type = "b", pch = 19, xlab = "Epoch", ylab = "Validation RMSE")
+abline(v = deep_epoch, col = "red", lty = 2)
+```
+
+```{r}
+
+null_valid <- predict(null_model, newdata = validation_data, type = "response")
+glm_valid <- predict(glm_model, newdata = validation_data, type = "response")
+gam_valid <- predict(gam_model, newdata = validation_data, type = "response")
+valid_pc <- as.data.frame(predict(pca_fit, newdata = validation_data[, c("rm", "nox", "dis", "age", "ptratio")]))
+pcr_valid <- predict(pcr_model, newdata = valid_pc, type = "response")
+linear_valid <- predict(svm_linear, newdata = validation_data)
+radial_valid <- predict(svm_radial, newdata = validation_data)
+poly_valid <- predict(svm_poly, newdata = validation_data)
+shallow_valid <- predict(shallow_net, new_data = validation_data[, c("rm", "nox", "dis", "age", "ptratio")], type = "numeric", epoch = shallow_epoch)$.pred
+deep_valid <- predict(deep_net, new_data = validation_data[, c("rm", "nox", "dis", "age", "ptratio")], type = "numeric", epoch = deep_epoch)$.pred
+head(glm_valid)
+head(deep_valid)
+```
+
+```{r}
+
+validation_results <- data.frame(
+  Model = c("Null", "GLM", "GAM", "PCA_GLM", "SVM_linear", "SVM_radial", "SVM_poly", "Shallow_NN", "Deep_NN"),
+  RMSE = c(
+    yardstick::rmse_vec(validation_data$medv, null_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$medv, glm_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$medv, gam_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$medv, pcr_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$medv, linear_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$medv, radial_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$medv, poly_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$medv, shallow_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$medv, deep_valid, na_rm = FALSE))
+)
+stopifnot(all(is.finite(validation_results$RMSE)))
+validation_results[order(validation_results$RMSE), ]
+# Write the name of your selected model in the notebook before test.
+```
+
+```{r}
+null_test <- predict(null_model, newdata = test_data, type = "response")
+glm_test <- predict(glm_model, newdata = test_data, type = "response")
+gam_test <- predict(gam_model, newdata = test_data, type = "response")
+test_pc <- as.data.frame(predict(pca_fit, newdata = test_data[, c("rm", "nox", "dis", "age", "ptratio")]))
+pcr_test <- predict(pcr_model, newdata = test_pc, type = "response")
+linear_test <- predict(svm_linear, newdata = test_data)
+radial_test <- predict(svm_radial, newdata = test_data)
+poly_test <- predict(svm_poly, newdata = test_data)
+shallow_test <- predict(shallow_net, new_data = test_data[, c("rm", "nox", "dis", "age", "ptratio")], type = "numeric", epoch = shallow_epoch)$.pred
+deep_test <- predict(deep_net, new_data = test_data[, c("rm", "nox", "dis", "age", "ptratio")], type = "numeric", epoch = deep_epoch)$.pred
+```
+
+```{r}
+test_results <- data.frame(
+  Model = c("Null", "GLM", "GAM", "PCA_GLM", "SVM_linear", "SVM_radial", "SVM_poly", "Shallow_NN", "Deep_NN"),
+  RMSE = c(
+    yardstick::rmse_vec(test_data$medv, null_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$medv, glm_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$medv, gam_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$medv, pcr_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$medv, linear_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$medv, radial_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$medv, poly_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$medv, shallow_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$medv, deep_test, na_rm = FALSE)),
+  MAE = c(
+    yardstick::mae_vec(test_data$medv, null_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$medv, glm_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$medv, gam_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$medv, pcr_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$medv, linear_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$medv, radial_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$medv, poly_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$medv, shallow_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$medv, deep_test, na_rm = FALSE))
+)
+print(test_results, digits = 3, row.names = FALSE)
+```
+
+```{r}
+test_diagnostics <- data.frame(
+  Observed = test_data$medv, Predicted = glm_test,
+  Residual = test_data$medv - glm_test)
+ggplot(test_diagnostics, aes(Observed, Predicted)) +
+  geom_point(alpha = .65) +
+  geom_abline(slope = 1, intercept = 0, linetype = 2) +
+  labs(x = "Observed medv", y = "Predicted medv")
+ggplot(test_diagnostics, aes(Predicted, Residual)) +
+  geom_point(alpha = .65) + geom_hline(yintercept = 0, linetype = 2) +
+  labs(y = "Observed minus predicted")
+summary(test_diagnostics$Residual)
+```
+
+# Auto - nonlinear fuel economy 
+
+```{r}
+
+auto_data <- ISLR2::Auto
+auto_data <- auto_data[, c("mpg", "horsepower", "weight", "displacement", "acceleration", "year")]
+colSums(is.na(auto_data))
+auto_data <- na.omit(auto_data)
+set.seed(2026)
+outer_split <- rsample::initial_split(auto_data, prop = 0.8, strata = mpg)
+development_data <- rsample::training(outer_split)
+test_data <- rsample::testing(outer_split)
+inner_split <- rsample::initial_split(development_data, prop = 0.75, strata = mpg)
+training_data <- rsample::training(inner_split)
+validation_data <- rsample::testing(inner_split)
+
+str(training_data)
+summary(training_data)
+c(train = nrow(training_data), validation = nrow(validation_data), test = nrow(test_data))
+stopifnot(!anyNA(training_data), !anyNA(validation_data))
+
+
+```
+
+```{r}
+
+null_model <- glm(mpg ~ 1, data = training_data,
+                  family = gaussian())
+glm_model <- glm(mpg ~ horsepower + weight + displacement + acceleration + year, data = training_data, family = gaussian())
+summary(null_model)
+summary(glm_model)
+
+ols_model <- lm(mpg ~ horsepower + weight + displacement + acceleration + year, data = training_data)
+
+all.equal(coef(ols_model), coef(glm_model))
+confint(ols_model)
+anova(ols_model)
+plot(ols_model, which = 1)
+
+```
+
+```{r}
+gam_model <- gam(mpg ~ s(horsepower, k = 5) + s(weight, k = 5) + displacement + acceleration + year, data = training_data, family = gaussian(), method = "REML")
+
+summary(gam_model)
+plot(gam_model, pages = 1, shade = TRUE, residuals = TRUE)
+gam.check(gam_model, k.rep = 100)
+
+```
+
+```{r}
+
+pca_fit <- prcomp(training_data[, c("horsepower", "weight", "displacement", "acceleration", "year")], center = TRUE, scale. = TRUE)
+
+summary(pca_fit)
+round(pca_fit$rotation[, 1:2], 3)
+variance_explained <- pca_fit$sdev^2 / sum(pca_fit$sdev^2)
+
+barplot(100 * variance_explained,
+        names.arg = paste0("PC", seq_along(variance_explained)),
+        ylab = "Training variance explained (%)")
+
+training_pc <- as.data.frame(predict(pca_fit, newdata = training_data[, c("horsepower", "weight", "displacement", "acceleration", "year")]))
+training_pc$mpg <- training_data$mpg
+ggplot(training_pc, aes(PC1, PC2, colour = mpg)) +
+  geom_point(alpha = .65) + labs(colour = "mpg")
+pcr_model <- glm(mpg ~ PC1 + PC2, data = training_pc,
+                 family = gaussian())
+summary(pcr_model)
+
+```
+
+```{r}
+
+set.seed(2026)
+svm_linear <- e1071::svm(mpg ~ horsepower + weight + displacement + acceleration + year, data = training_data,
+                        kernel = "linear", cost = 1, scale = TRUE, epsilon = .1)
+svm_radial <- e1071::svm(mpg ~ horsepower + weight + displacement + acceleration + year, data = training_data,
+                        kernel = "radial", cost = 1, gamma = .2,
+                        scale = TRUE, epsilon = .1)
+svm_poly <- e1071::svm(mpg ~ horsepower + weight + displacement + acceleration + year, data = training_data,
+                      kernel = "polynomial", cost = 1,
+                      degree = 2, gamma = .2, coef0 = 1,
+                      scale = TRUE, epsilon = .1)
+summary(svm_linear)
+summary(svm_radial)
+summary(svm_poly)
+head(predict(svm_radial, newdata = validation_data))
+
+```
+
+```{r}
+
+network_recipe <- recipe(mpg ~ horsepower + weight + displacement + acceleration + year, data = training_data) |>
+  step_normalize(recipes::all_numeric_predictors())
+
+set.seed(2026)
+torch::torch_manual_seed(2026)
+shallow_net <- brulee_mlp(
+  network_recipe, data = training_data,
+  hidden_units = 8L, activation = "relu",
+  epochs = 60L, optimizer = "ADAMw",
+  learn_rate = .01, batch_size = 32L, penalty = .001,
+  validation = 0, stop_iter = 61L, device = "cpu"
+)
+set.seed(2026)
+torch::torch_manual_seed(2026)
+deep_net <- brulee_mlp_two_layer(
+  network_recipe, data = training_data,
+  hidden_units = 12L, hidden_units_2 = 6L,
+  activation = "relu", activation_2 = "relu",
+  epochs = 60L, optimizer = "ADAMw",
+  learn_rate = .01, batch_size = 32L, penalty = .001,
+  validation = 0, stop_iter = 61L, device = "cpu"
+)
+summary(shallow_net)
+summary(deep_net)
+autoplot(shallow_net)
+autoplot(deep_net)
+
+```
+
+```{r}
+
+stopifnot(length(shallow_net$loss) >= 61L)
+shallow_epoch10 <- predict(shallow_net, new_data = validation_data[, c("horsepower", "weight", "displacement", "acceleration", "year")], type = "numeric", epoch = 10L)$.pred
+shallow_epoch30 <- predict(shallow_net, new_data = validation_data[, c("horsepower", "weight", "displacement", "acceleration", "year")], type = "numeric", epoch = 30L)$.pred
+shallow_epoch60 <- predict(shallow_net, new_data = validation_data[, c("horsepower", "weight", "displacement", "acceleration", "year")], type = "numeric", epoch = 60L)$.pred
+
+shallow_epochs <- data.frame(Epoch = c(10L, 30L, 60L),
+  RMSE = c(
+    yardstick::rmse_vec(validation_data$mpg, shallow_epoch10, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$mpg, shallow_epoch30, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$mpg, shallow_epoch60, na_rm = FALSE)))
+stopifnot(all(is.finite(shallow_epochs$RMSE)))
+shallow_epochs
+shallow_epoch <- shallow_epochs$Epoch[which.min(shallow_epochs$RMSE)]
+shallow_epoch
+plot(shallow_epochs$Epoch, shallow_epochs$RMSE, type = "b", pch = 19, xlab = "Epoch", ylab = "Validation RMSE")
+abline(v = shallow_epoch, col = "red", lty = 2)
+
+```
+
+```{r}
+stopifnot(length(deep_net$loss) >= 61L)
+deep_epoch10 <- predict(deep_net, new_data = validation_data[, c("horsepower", "weight", "displacement", "acceleration", "year")], type = "numeric", epoch = 10L)$.pred
+deep_epoch30 <- predict(deep_net, new_data = validation_data[, c("horsepower", "weight", "displacement", "acceleration", "year")], type = "numeric", epoch = 30L)$.pred
+deep_epoch60 <- predict(deep_net, new_data = validation_data[, c("horsepower", "weight", "displacement", "acceleration", "year")], type = "numeric", epoch = 60L)$.pred
+
+deep_epochs <- data.frame(Epoch = c(10L, 30L, 60L),
+  RMSE = c(
+    yardstick::rmse_vec(validation_data$mpg, deep_epoch10, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$mpg, deep_epoch30, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$mpg, deep_epoch60, na_rm = FALSE)))
+stopifnot(all(is.finite(deep_epochs$RMSE)))
+deep_epochs
+deep_epoch <- deep_epochs$Epoch[which.min(deep_epochs$RMSE)]
+deep_epoch
+plot(deep_epochs$Epoch, deep_epochs$RMSE, type = "b", pch = 19, xlab = "Epoch", ylab = "Validation RMSE")
+abline(v = deep_epoch, col = "red", lty = 2)
+```
+
+```{r}
+null_valid <- predict(null_model, newdata = validation_data, type = "response")
+glm_valid <- predict(glm_model, newdata = validation_data, type = "response")
+gam_valid <- predict(gam_model, newdata = validation_data, type = "response")
+valid_pc <- as.data.frame(predict(pca_fit, newdata = validation_data[, c("horsepower", "weight", "displacement", "acceleration", "year")]))
+pcr_valid <- predict(pcr_model, newdata = valid_pc, type = "response")
+linear_valid <- predict(svm_linear, newdata = validation_data)
+radial_valid <- predict(svm_radial, newdata = validation_data)
+poly_valid <- predict(svm_poly, newdata = validation_data)
+shallow_valid <- predict(shallow_net, new_data = validation_data[, c("horsepower", "weight", "displacement", "acceleration", "year")], type = "numeric", epoch = shallow_epoch)$.pred
+deep_valid <- predict(deep_net, new_data = validation_data[, c("horsepower", "weight", "displacement", "acceleration", "year")], type = "numeric", epoch = deep_epoch)$.pred
+head(glm_valid)
+head(deep_valid)
+```
+
+```{r}
+validation_results <- data.frame(
+  Model = c("Null", "GLM", "GAM", "PCA_GLM", "SVM_linear", "SVM_radial", "SVM_poly", "Shallow_NN", "Deep_NN"),
+  RMSE = c(
+    yardstick::rmse_vec(validation_data$mpg, null_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$mpg, glm_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$mpg, gam_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$mpg, pcr_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$mpg, linear_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$mpg, radial_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$mpg, poly_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$mpg, shallow_valid, na_rm = FALSE),
+    yardstick::rmse_vec(validation_data$mpg, deep_valid, na_rm = FALSE))
+)
+stopifnot(all(is.finite(validation_results$RMSE)))
+validation_results[order(validation_results$RMSE), ]
+# Write the name of your selected model in the notebook before test.
+```
+
+```{r}
+null_test <- predict(null_model, newdata = test_data, type = "response")
+glm_test <- predict(glm_model, newdata = test_data, type = "response")
+gam_test <- predict(gam_model, newdata = test_data, type = "response")
+test_pc <- as.data.frame(predict(pca_fit, newdata = test_data[, c("horsepower", "weight", "displacement", "acceleration", "year")]))
+pcr_test <- predict(pcr_model, newdata = test_pc, type = "response")
+linear_test <- predict(svm_linear, newdata = test_data)
+radial_test <- predict(svm_radial, newdata = test_data)
+poly_test <- predict(svm_poly, newdata = test_data)
+shallow_test <- predict(shallow_net, new_data = test_data[, c("horsepower", "weight", "displacement", "acceleration", "year")], type = "numeric", epoch = shallow_epoch)$.pred
+deep_test <- predict(deep_net, new_data = test_data[, c("horsepower", "weight", "displacement", "acceleration", "year")], type = "numeric", epoch = deep_epoch)$.pred
+```
+
+```{r}
+test_results <- data.frame(
+  Model = c("Null", "GLM", "GAM", "PCA_GLM", "SVM_linear", "SVM_radial", "SVM_poly", "Shallow_NN", "Deep_NN"),
+  RMSE = c(
+    yardstick::rmse_vec(test_data$mpg, null_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$mpg, glm_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$mpg, gam_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$mpg, pcr_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$mpg, linear_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$mpg, radial_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$mpg, poly_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$mpg, shallow_test, na_rm = FALSE),
+    yardstick::rmse_vec(test_data$mpg, deep_test, na_rm = FALSE)),
+  MAE = c(
+    yardstick::mae_vec(test_data$mpg, null_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$mpg, glm_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$mpg, gam_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$mpg, pcr_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$mpg, linear_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$mpg, radial_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$mpg, poly_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$mpg, shallow_test, na_rm = FALSE),
+    yardstick::mae_vec(test_data$mpg, deep_test, na_rm = FALSE))
+)
+print(test_results, digits = 3, row.names = FALSE)
+```
+
+```{r}
+test_diagnostics <- data.frame(
+  Observed = test_data$mpg, Predicted = glm_test,
+  Residual = test_data$mpg - glm_test)
+ggplot(test_diagnostics, aes(Observed, Predicted)) +
+  geom_point(alpha = .65) +
+  geom_abline(slope = 1, intercept = 0, linetype = 2) +
+  labs(x = "Observed mpg", y = "Predicted mpg")
+ggplot(test_diagnostics, aes(Predicted, Residual)) +
+  geom_point(alpha = .65) + geom_hline(yintercept = 0, linetype = 2) +
+  labs(y = "Observed minus predicted")
+summary(test_diagnostics$Residual)
+```

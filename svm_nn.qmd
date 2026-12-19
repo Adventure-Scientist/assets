@@ -1,0 +1,804 @@
+---
+title: "islr ch 9 , 10"
+author: "Kam"
+format: html
+editor: visual
+---
+
+## support vector machine , deep learning lab islr 
+
+```{r}
+
+
+#install.packages(c("ISLR2", "e1071", "rsample",
+                   "recipes", "yardstick", "ggplot2",
+                   "torch", "brulee"))
+
+
+```
+
+```{r}
+
+library(ISLR2)
+library(e1071)
+library(rsample)
+library(recipes)
+library(yardstick)
+library(ggplot2)
+set.seed(2026)
+```
+
+```{r}
+head(OJ)
+
+oj <- ISLR2::OJ[, c("Purchase", "LoyalCH", "PriceCH",
+                    "PriceMM", "DiscCH", "DiscMM")]
+oj$Purchase <- factor(oj$Purchase, levels = c("CH", "MM"))
+summary(oj)
+table(oj$Purchase)
+colSums(is.na(oj))
+stopifnot(!anyNA(oj))
+```
+
+```{r}
+set.seed(2026)
+oj_split <- initial_split(oj, prop = 0.80, strata = Purchase)
+oj_train <- training(oj_split)
+oj_test <- testing(oj_split)
+oj_inner <- initial_split(oj_train, prop = 0.75, strata = Purchase)
+oj_fit <- training(oj_inner)
+oj_val <- testing(oj_inner)
+
+c(fit = nrow(oj_fit), validation = nrow(oj_val), test = nrow(oj_test))
+prop.table(table(oj_fit$Purchase))
+prop.table(table(oj_val$Purchase))
+
+
+```
+
+```{r}
+# fit logistic regression as baseline 
+
+oj_glm <- glm(Purchase ~ ., data = oj_fit, family = binomial())
+summary(oj_glm)
+
+p_glm <- predict(oj_glm, newdata = oj_val, type = "response")
+head(p_glm)
+exp(coef(oj_glm))
+
+```
+
+```{r}
+class_score <- function(truth, p, threshold = 0.5) {
+  y <- as.integer(truth == "MM")
+  guess <- factor(ifelse(p >= threshold, "MM", "CH"),
+                  levels = c("CH", "MM"))
+  data.frame(
+    AUC = roc_auc_vec(truth, p, event_level = "second"),
+    PR_AUC = pr_auc_vec(truth, p, event_level = "second"),
+    Brier = mean((y - p)^2),
+    Accuracy = mean(guess == truth)
+  )
+}
+class_score(oj_val$Purchase, p_glm)
+table(Truth = oj_val$Purchase,
+      Predicted = ifelse(p_glm >= 0.5, "MM", "CH"))
+
+```
+
+```{r}
+
+class_score <- function(truth, p, threshold = 0.5) {
+  y <- as.integer(truth == "MM")
+  guess <- factor(ifelse(p >= threshold, "MM", "CH"),
+                  levels = c("CH", "MM"))
+  data.frame(
+    AUC = roc_auc_vec(truth, p, event_level = "second"),
+    PR_AUC = pr_auc_vec(truth, p, event_level = "second"),
+    Brier = mean((y - p)^2),
+    Accuracy = mean(guess == truth)
+  )
+}
+class_score(oj_val$Purchase, p_glm)
+table(Truth = oj_val$Purchase,
+      Predicted = ifelse(p_glm >= 0.5, "MM", "CH"))
+```
+
+```{r}
+
+oj_linear <- svm(Purchase ~ ., data = oj_fit,
+                 kernel = "linear", cost = 1, 
+                 scale = TRUE, probability = TRUE)
+
+summary(oj_linear)
+
+
+prob_svm <- function(model, data) {
+  pred <- predict(model, newdata = data, probability = TRUE)
+  attr(pred, "probabilities")[, "MM"]
+}
+p_linear <- prob_svm(oj_linear, oj_val)
+class_score(oj_val$Purchase, p_linear)
+
+```
+
+```{r}
+
+oj_poly <- svm(Purchase ~ ., data = oj_fit,
+               kernel = "polynomial", degree = 2,
+               gamma = 0.2, coef0 = 1, cost = 1,
+               scale = TRUE, probability = TRUE)
+oj_rbf <- svm(Purchase ~ ., data = oj_fit,
+              kernel = "radial", gamma = 0.2, cost = 1,
+              scale = TRUE, probability = TRUE)
+p_poly <- prob_svm(oj_poly, oj_val)
+p_rbf  <- prob_svm(oj_rbf, oj_val)
+rbind(linear = class_score(oj_val$Purchase, p_linear),
+      polynomial = class_score(oj_val$Purchase, p_poly),
+      radial = class_score(oj_val$Purchase, p_rbf))
+```
+
+```{r}
+
+oj_2d <- oj_fit[, c("Purchase", "LoyalCH", "PriceMM")]
+svm_2d <- svm(Purchase ~ ., data = oj_2d,
+              kernel = "radial", cost = 1, gamma = 0.5)
+plot(svm_2d, oj_2d, PriceMM ~ LoyalCH)
+```
+
+```{r}
+
+set.seed(2026)
+oj_tuned <- tune.svm(
+  Purchase ~ ., data = oj_fit,
+  kernel = "radial",
+  cost = c(0.1, 1, 10),
+  gamma = c(0.01, 0.1, 1),
+  scale = TRUE, probability = TRUE,
+  tunecontrol = tune.control(cross = 5)
+)
+oj_tuned$best.parameters
+oj_tuned$performances
+plot(oj_tuned)
+
+oj_rbf_cv <- oj_tuned$best.model
+p_rbf_cv <- prob_svm(oj_rbf_cv, oj_val)
+class_score(oj_val$Purchase, p_rbf_cv)
+```
+
+```{r}
+
+
+svm_results <- rbind(
+  linear = class_score(oj_val$Purchase, p_linear),
+  polynomial = class_score(oj_val$Purchase, p_poly),
+  radial = class_score(oj_val$Purchase, p_rbf),
+  tuned_radial = class_score(oj_val$Purchase, p_rbf_cv)
+)
+svm_results
+svm_name <- rownames(svm_results)[which.max(svm_results$AUC)]
+oj_svm <- switch(svm_name, linear = oj_linear,
+                 polynomial = oj_poly, radial = oj_rbf,
+                 tuned_radial = oj_rbf_cv)
+svm_name
+```
+
+# neural network
+
+```{r}
+stopifnot(torch::torch_is_installed())
+oj_rec <- recipe(Purchase ~ ., data = oj_fit) |>
+  step_normalize(all_numeric_predictors())
+
+oj_rec
+```
+
+```{r}
+
+
+set.seed(2026)
+torch::torch_manual_seed(2026)
+oj_shallow <- brulee::brulee_mlp(
+  oj_rec, data = oj_fit,
+  hidden_units = 8L, activation = "relu",
+  epochs = 80L, optimizer = "ADAMw",
+  learn_rate = 0.01, batch_size = 32L,
+  penalty = 0.001, validation = 0.15,
+  stop_iter = 15L, device = "cpu"
+)
+autoplot(oj_shallow)
+oj_shallow$best_epoch
+p_shallow <- predict(oj_shallow, oj_val, type = "prob")$.pred_MM
+class_score(oj_val$Purchase, p_shallow)
+```
+
+```{r}
+
+set.seed(2026)
+torch::torch_manual_seed(2026)
+oj_deep <- brulee::brulee_mlp(
+  oj_rec, data = oj_fit,
+  hidden_units = c(16L, 8L),
+  activation = c("relu", "relu"),
+  epochs = 100L, optimizer = "ADAMw",
+  learn_rate = 0.01, batch_size = 32L,
+  penalty = 0.001, dropout = 0.10,
+  validation = 0.15, stop_iter = 15L, device = "cpu"
+)
+autoplot(oj_deep)
+oj_deep$best_epoch
+p_deep <- predict(oj_deep, oj_val, type = "prob")$.pred_MM
+class_score(oj_val$Purchase, p_deep)
+```
+
+```{r}
+
+set.seed(2026)
+torch::torch_manual_seed(2026)
+oj_deep <- brulee::brulee_mlp(
+  oj_rec, data = oj_fit,
+  hidden_units = c(16L, 8L),
+  activation = c("relu", "relu"),
+  epochs = 100L, optimizer = "ADAMw",
+  learn_rate = 0.01, batch_size = 32L,
+  penalty = 0.001, dropout = 0.10,
+  validation = 0.15, stop_iter = 15L, device = "cpu"
+)
+autoplot(oj_deep)
+oj_deep$best_epoch
+p_deep <- predict(oj_deep, oj_val, type = "prob")$.pred_MM
+class_score(oj_val$Purchase, p_deep)
+```
+
+```{r}
+
+# Optional. Run before opening the test set.
+set.seed(2026)
+torch::torch_manual_seed(2026)
+oj_slow <- brulee::brulee_mlp(
+  oj_rec, data = oj_fit,
+  hidden_units = c(16L, 8L),
+  activation = c("relu", "relu"),
+  epochs = 100L, optimizer = "ADAMw",
+  learn_rate = 0.001, batch_size = 32L,
+  penalty = 0.001, dropout = 0.10,
+  validation = 0.15, stop_iter = 15L, device = "cpu"
+)
+autoplot(oj_slow)
+p_slow <- predict(oj_slow, oj_val, type = "prob")$.pred_MM
+class_score(oj_val$Purchase, p_slow)
+```
+
+```{r}
+
+nn_results <- rbind(
+  shallow = class_score(oj_val$Purchase, p_shallow),
+  deep = class_score(oj_val$Purchase, p_deep)
+)
+nn_results
+nn_name <- rownames(nn_results)[which.max(nn_results$AUC)]
+oj_nn <- switch(nn_name, shallow = oj_shallow, deep = oj_deep)
+p_nn <- predict(oj_nn, oj_val, type = "prob")$.pred_MM
+
+cal <- data.frame(y = as.integer(oj_val$Purchase == "MM"),
+                  p = p_nn)
+cal$bin <- cut(cal$p, breaks = seq(0, 1, 0.2),
+               include.lowest = TRUE)
+aggregate(cal[c("y", "p")], by = list(bin = cal$bin), FUN = mean)
+```
+
+```{r}
+
+# Only after freezing svm_name, nn_name and threshold.
+p_test_glm <- predict(oj_glm, oj_test, type = "response")
+p_test_svm <- prob_svm(oj_svm, oj_test)
+p_test_nn  <- predict(oj_nn, oj_test, type = "prob")$.pred_MM
+oj_final <- rbind(
+  logistic = class_score(oj_test$Purchase, p_test_glm),
+  SVM = class_score(oj_test$Purchase, p_test_svm),
+  neural = class_score(oj_test$Purchase, p_test_nn)
+)
+oj_final
+roc_nn <- data.frame(truth = oj_test$Purchase, p = p_test_nn)
+autoplot(roc_curve(roc_nn, truth, p, event_level = "second"))
+```
+
+```{r}
+
+
+
+auto <- ISLR2::Auto[, c("mpg", "horsepower", "weight",
+                        "displacement", "acceleration", "year")]
+
+str(auto)
+summary(auto)
+colSums(is.na(auto))
+stopifnot(!anyNA(auto))
+
+plot(mpg ~ weight, data = auto,
+     xlab = "Weight (lb)", ylab = "Miles per gallon")
+
+
+```
+
+```{r}
+
+set.seed(2026)
+auto_split <- initial_split(auto, prop = 0.80)
+auto_train <- training(auto_split)
+auto_test <- testing(auto_split)
+auto_inner <- initial_split(auto_train, prop = 0.75)
+auto_fit <- training(auto_inner)
+auto_val <- testing(auto_inner)
+
+auto_lm <- lm(mpg ~ ., data = auto_fit)
+summary(auto_lm)
+p_lm <- predict(auto_lm, newdata = auto_val)
+
+reg_score <- function(truth, pred) {
+  data.frame(RMSE = sqrt(mean((truth - pred)^2)),MAE = mean(abs(truth - pred)))
+}
+reg_score(auto_val$mpg, p_lm)
+
+```
+
+```{r}
+auto_linear <- svm(mpg ~ ., data = auto_fit,
+                   kernel = "linear", cost = 1,
+                   epsilon = 0.1, scale = TRUE)
+
+auto_radial <- svm(mpg ~ ., data = auto_fit,
+                   kernel = "radial", gamma = 0.2, 
+                   cost = 1, epsilon = 0.1, scale = TRUE)
+
+p_auto_linear <- predict(auto_linear, auto_val)
+p_auto_radial <- predict(auto_radial, auto_val)
+svr_results <- rbind(
+  linear = reg_score(auto_val$mpg, p_auto_linear),
+  radial = reg_score(auto_val$mpg, p_auto_radial)
+  
+)
+
+svr_results
+```
+
+```{r}
+auto_rec <- recipe(mpg ~ ., data = auto_fit) |>
+  step_normalize(all_numeric_predictors())
+set.seed(2026)
+torch::torch_manual_seed(2026)
+auto_nn <- brulee::brulee_mlp(
+  auto_rec, data = auto_fit,
+  hidden_units = c(16L, 8L),
+  activation = c("relu", "relu"),
+  epochs = 100L, optimizer = "ADAMw",
+  learn_rate = 0.01, batch_size = 32L,
+  penalty = 0.001, dropout = 0.10,
+  validation = 0.15, stop_iter = 15L, device = "cpu"
+)
+autoplot(auto_nn)
+p_auto_nn <- predict(auto_nn, auto_val, type = "numeric")$.pred
+reg_score(auto_val$mpg, p_auto_nn)
+```
+
+```{r}
+auto_compare <- rbind(
+  OLS = reg_score(auto_val$mpg, p_lm),
+  linear_SVR = reg_score(auto_val$mpg, p_auto_linear),
+  radial_SVR = reg_score(auto_val$mpg, p_auto_radial),
+  neural = reg_score(auto_val$mpg, p_auto_nn)
+)
+auto_compare
+plot(p_auto_nn, auto_val$mpg - p_auto_nn,
+     xlab = "Predicted mpg", ylab = "Observed - predicted")
+abline(h = 0, lty = 2, col = "red")
+plot(auto_val$mpg, p_auto_nn,
+     xlab = "Observed mpg", ylab = "Predicted mpg")
+abline(0, 1, lty = 2)
+```
+
+```{r}
+svr_name <- rownames(svr_results)[which.min(svr_results$RMSE)]
+auto_svr <- switch(svr_name, linear = auto_linear,
+                   radial = auto_radial)
+p_end_lm <- predict(auto_lm, auto_test)
+p_end_svr <- predict(auto_svr, auto_test)
+p_end_nn <- predict(auto_nn, auto_test, type = "numeric")$.pred
+auto_final <- rbind(
+  OLS = reg_score(auto_test$mpg, p_end_lm),
+  SVR = reg_score(auto_test$mpg, p_end_svr),
+  neural = reg_score(auto_test$mpg, p_end_nn)
+)
+auto_final
+```
+
+# NYC flight 2013 SVM and Deep learning 
+
+```{r}
+#install.packages("nycflights13")
+library(nycflights13)
+library(e1071) 
+library(rsample)
+library(recipes)
+library(yardstick)
+library(ggplot2)
+set.seed(2026)
+```
+
+```{r}
+
+flights <- as.data.frame(nycflights13::flights)
+flight <- flights[, c("year", "month", "day", "arr_delay",
+                      "dep_delay", "distance", "hour", "minute")]
+str(flight)
+colSums(is.na(flight))
+flight$date <- as.Date(sprintf("%04d-%02d-%02d",
+                               flight$year, flight$month, flight$day))
+flight <- flight[complete.cases(flight), ]
+set.seed(2026)
+flight <- flight[sample(nrow(flight), 4000), ]
+nrow(flight)
+summary(flight$arr_delay)
+
+```
+
+```{r}
+
+fit_raw <- subset(flight, date < as.Date("2013-08-08"))
+val_raw <- subset(flight, date >= as.Date("2013-08-08") &
+                           date < as.Date("2013-10-20"))
+test_raw <- subset(flight, date >= as.Date("2013-10-20"))
+
+fit_r <- fit_raw[, c("arr_delay", "dep_delay", "distance", "hour", "minute")]
+val_r <- val_raw[, c("arr_delay", "dep_delay", "distance", "hour", "minute")]
+test_r <- test_raw[, c("arr_delay", "dep_delay", "distance", "hour", "minute")]
+
+c(fit = nrow(fit_r), validation = nrow(val_r),
+  test = nrow(test_r))
+range(fit_raw$date)
+range(val_raw$date)
+range(test_raw$date)
+stopifnot(max(fit_raw$date) < min(val_raw$date),
+          max(val_raw$date) < min(test_raw$date))
+
+
+```
+
+```{r}
+fit_c <- fit_r
+val_c <- val_r
+test_c <- test_r
+
+fit_c$event <- factor(ifelse(fit_c$arr_delay >= 15, "yes", "no"),
+                      levels = c("no", "yes"))
+val_c$event <- factor(ifelse(val_c$arr_delay >= 15, "yes", "no"),
+                      levels = c("no", "yes"))
+test_c$event <- factor(ifelse(test_c$arr_delay >= 15, "yes", "no"),
+                       levels = c("no", "yes"))
+
+fit_c$arr_delay <- NULL
+val_c$arr_delay <- NULL
+test_c$arr_delay <- NULL
+table(fit_c$event)
+prop.table(table(val_c$event))
+stopifnot(!"arr_delay" %in% names(fit_c),
+          length(unique(fit_c$event)) == 2,
+          length(unique(val_c$event)) == 2)
+```
+
+```{r}
+
+class_score <- function(truth, p, threshold = 0.5) {
+  y <- as.integer(truth == "yes")
+  guess <- factor(ifelse(p >= threshold, "yes", "no"),
+                  levels = c("no", "yes"))
+  data.frame(
+    AUC = roc_auc_vec(truth, p, event_level = "second"),
+    PR_AUC = pr_auc_vec(truth, p, event_level = "second"),
+    Brier = mean((y - p)^2),
+    Accuracy = mean(guess == truth)
+  )
+}
+
+```
+
+```{r}
+null_c <- glm(event ~ 1 , data = fit_c, family = binomial())
+summary(null_c)
+
+p0 <- plogis(unname(coef(null_c)[1]))
+p_null <- rep(p0, nrow(val_c))
+mean(fit_c$event == "yes")
+p0
+class_score(val_c$event, p_null)
+
+```
+
+```{r}
+base_c <- glm(event ~ ., data = fit_c, family = binomial())
+summary(base_c)
+p_glm <- predict(base_c, newdata = val_c, type = "response")
+rbind(null = class_score(val_c$event, p_null),
+      logistic = class_score(val_c$event, p_glm))
+
+# Likelihood-ratio test on fitting data (association, not prediction)
+anova(null_c, base_c, test = "Chisq")
+
+```
+
+```{r}
+svm_lin <- svm(event ~ ., data = fit_c,
+               kernel = "linear", cost = 1,
+               scale = TRUE, probability = TRUE)
+summary(svm_lin)
+
+prob_svm <- function(model, data) {
+  pred <- predict(model, newdata = data, probability = TRUE)
+  attr(pred, "probabilities")[, "yes"]
+}
+p_lin <- prob_svm(svm_lin, val_c)
+class_score(val_c$event, p_lin)
+```
+
+```{r}
+svm_poly <- svm(event ~ ., data = fit_c,
+                kernel = "polynomial", degree = 2,
+                gamma = 0.2, coef0 = 1, cost = 1,
+                scale = TRUE, probability = TRUE)
+svm_rbf <- svm(event ~ ., data = fit_c,
+               kernel = "radial", gamma = 0.2, cost = 1,
+               scale = TRUE, probability = TRUE)
+p_poly <- prob_svm(svm_poly, val_c)
+p_rbf <- prob_svm(svm_rbf, val_c)
+rbind(linear = class_score(val_c$event, p_lin),
+      polynomial = class_score(val_c$event, p_poly),
+      radial = class_score(val_c$event, p_rbf))
+```
+
+```{r}
+
+two <- fit_c[, c("event", "dep_delay", "distance")]
+visual_svm <- svm(event ~ ., data = two, kernel = "radial",
+                   cost = 1, gamma = 0.2)
+plot(visual_svm, two, distance ~ dep_delay)
+```
+
+```{r}
+
+svm_local <- svm(event ~ ., data = fit_c,
+                 kernel = "radial", gamma = 1, cost = 10,
+                 scale = TRUE, probability = TRUE)
+p_local <- prob_svm(svm_local, val_c)
+class_score(val_c$event, p_local)
+```
+
+```{r}
+svm_results <- rbind(
+  linear = class_score(val_c$event, p_lin),
+  polynomial = class_score(val_c$event, p_poly),
+  radial = class_score(val_c$event, p_rbf),
+  local_radial = class_score(val_c$event, p_local)
+)
+svm_results
+svm_name <- rownames(svm_results)[which.max(svm_results$AUC)]
+best_svm <- switch(svm_name, linear = svm_lin,
+                   polynomial = svm_poly, radial = svm_rbf,
+                   local_radial = svm_local)
+svm_name
+```
+
+# Prepare predictors for a neural network
+
+```{r}
+
+stopifnot(torch::torch_is_installed())
+rec_c <- recipe(event ~ ., data = fit_c) |>
+  step_normalize(all_numeric_predictors())
+rec_c
+```
+
+```{r}
+
+set.seed(2026)
+torch::torch_manual_seed(2026)
+nn_shallow <- brulee::brulee_mlp(
+  rec_c, data = fit_c,
+  hidden_units = 8L, activation = "relu",
+  epochs = 80L, optimizer = "ADAMw",
+  learn_rate = 0.01, batch_size = 32L,
+  penalty = 0.001, validation = 0.15,
+  stop_iter = 15L, device = "cpu"
+)
+autoplot(nn_shallow)
+nn_shallow$best_epoch
+p_shallow <- predict(nn_shallow, val_c, type = "prob")$.pred_yes
+class_score(val_c$event, p_shallow)
+```
+
+```{r}
+
+set.seed(2026)
+torch::torch_manual_seed(2026)
+nn_deep <- brulee::brulee_mlp(
+  rec_c, data = fit_c,
+  hidden_units = c(16L, 8L),
+  activation = c("relu", "relu"),
+  epochs = 100L, optimizer = "ADAMw",
+  learn_rate = 0.01, batch_size = 32L,
+  penalty = 0.001, dropout = 0.10,
+  validation = 0.15, stop_iter = 15L,
+  device = "cpu"
+)
+autoplot(nn_deep)
+nn_deep$best_epoch
+p_deep <- predict(nn_deep, val_c, type = "prob")$.pred_yes
+class_score(val_c$event, p_deep)
+```
+
+```{r}
+
+# Optional: do not include this in the fixed comparison unless
+# you declare it as an additional candidate before testing.
+set.seed(2026)
+torch::torch_manual_seed(2026)
+nn_try <- brulee::brulee_mlp(
+  rec_c, data = fit_c,
+  hidden_units = c(16L, 8L),
+  activation = c("relu", "relu"),
+  epochs = 100L, optimizer = "ADAMw",
+  learn_rate = 0.001, batch_size = 32L,
+  penalty = 0.001, dropout = 0.10,
+  validation = 0.15, stop_iter = 15L,
+  device = "cpu"
+)
+autoplot(nn_try)
+p_try <- predict(nn_try, val_c, type = "prob")$.pred_yes
+class_score(val_c$event, p_try)
+```
+
+```{r}
+
+
+nn_results <- rbind(
+  shallow = class_score(val_c$event, p_shallow),
+  deep = class_score(val_c$event, p_deep)
+)
+nn_results
+nn_name <- rownames(nn_results)[which.max(nn_results$AUC)]
+best_nn <- switch(nn_name, shallow = nn_shallow, deep = nn_deep)
+
+p_svm <- prob_svm(best_svm, val_c)
+p_nn <- predict(best_nn, val_c, type = "prob")$.pred_yes
+validation_c <- rbind(
+  Null = class_score(val_c$event, p_null),
+  Logistic = class_score(val_c$event, p_glm),
+  SVM = class_score(val_c$event, p_svm),
+  Neural = class_score(val_c$event, p_nn)
+)
+validation_c
+```
+
+```{r}
+cal <- data.frame(y = as.integer(val_c$event == "yes"),
+                  p = p_nn)
+cal$bin <- cut(cal$p, breaks = seq(0, 1, 0.2),
+               include.lowest = TRUE)
+calibration <- aggregate(cal[c("y", "p")],
+                          by = list(bin = cal$bin), FUN = mean)
+calibration
+plot(calibration$p, calibration$y, xlim = c(0, 1),
+     ylim = c(0, 1), xlab = "Mean predicted probability",
+     ylab = "Observed event fraction")
+abline(0, 1, lty = 2)
+
+# Primary threshold fixed at 0.5 before seeing test.
+class_score(val_c$event, p_nn, threshold = 0.5)
+```
+
+```{r}
+
+str(fit_r)
+summary(fit_r$arr_delay)
+plot(arr_delay ~ dep_delay, data = fit_r,
+     xlab = "dep_delay", ylab = "arr_delay (minutes)")
+
+reg_score <- function(truth, pred) {
+  data.frame(RMSE = sqrt(mean((truth - pred)^2)),
+             MAE = mean(abs(truth - pred)))
+}
+```
+
+```{r}
+null_r <- lm(arr_delay ~ 1, data = fit_r)
+summary(null_r)
+
+mean0 <- unname(coef(null_r)[1])
+mean(fit_r$arr_delay)
+p_mean <- rep(mean0, nrow(val_r))
+reg_score(val_r$arr_delay, p_mean)
+```
+
+```{r}
+base_r <- lm(arr_delay ~ ., data = fit_r)
+summary(base_r)
+p_ols <- predict(base_r, newdata = val_r)
+rbind(null = reg_score(val_r$arr_delay, p_mean),
+      OLS = reg_score(val_r$arr_delay, p_ols))
+# Optional nested-model inference (educational under assumptions)
+anova(null_r, base_r)
+```
+
+```{r}
+svr_lin <- svm(arr_delay ~ ., data = fit_r,
+               kernel = "linear", cost = 1,
+               epsilon = 0.1, scale = TRUE)
+svr_rbf <- svm(arr_delay ~ ., data = fit_r,
+               kernel = "radial", gamma = 0.2,
+               cost = 1, epsilon = 0.1, scale = TRUE)
+p_svrl <- predict(svr_lin, val_r)
+p_svrr <- predict(svr_rbf, val_r)
+svr_results <- rbind(
+  linear = reg_score(val_r$arr_delay, p_svrl),
+  radial = reg_score(val_r$arr_delay, p_svrr)
+)
+svr_results
+```
+
+```{r}
+rec_r <- recipe(arr_delay ~ ., data = fit_r) |>
+  step_normalize(all_numeric_predictors())
+set.seed(2026)
+torch::torch_manual_seed(2026)
+nn_r <- brulee::brulee_mlp(
+  rec_r, data = fit_r,
+  hidden_units = c(16L, 8L),
+  activation = c("relu", "relu"),
+  epochs = 100L, optimizer = "ADAMw",
+  learn_rate = 0.01, batch_size = 32L,
+  penalty = 0.001, dropout = 0.10,
+  validation = 0.15, stop_iter = 15L,
+  device = "cpu"
+)
+autoplot(nn_r)
+p_nnr <- predict(nn_r, val_r, type = "numeric")$.pred
+reg_score(val_r$arr_delay, p_nnr)
+```
+
+```{r}
+svr_name <- rownames(svr_results)[which.min(svr_results$RMSE)]
+best_svr <- switch(svr_name, linear = svr_lin, radial = svr_rbf)
+p_svr <- predict(best_svr, val_r)
+validation_r <- rbind(
+  Null = reg_score(val_r$arr_delay, p_mean),
+  OLS = reg_score(val_r$arr_delay, p_ols),
+  SVR = reg_score(val_r$arr_delay, p_svr),
+  Neural = reg_score(val_r$arr_delay, p_nnr)
+)
+validation_r
+```
+
+```{r}
+plot(p_nnr, val_r$arr_delay - p_nnr,
+     xlab = "Predicted value", ylab = "Observed - predicted")
+abline(h = 0, col = "red", lty = 2)
+
+plot(val_r$arr_delay, p_nnr,
+     xlab = "Observed", ylab = "Predicted")
+abline(0, 1, lty = 2)
+```
+
+```{r}
+test_p0 <- rep(p0, nrow(test_c))
+test_pg <- predict(base_c, test_c, type = "response")
+test_ps <- prob_svm(best_svm, test_c)
+test_pn <- predict(best_nn, test_c, type = "prob")$.pred_yes
+final_c <- rbind(
+  Null = class_score(test_c$event, test_p0),
+  Logistic = class_score(test_c$event, test_pg),
+  SVM = class_score(test_c$event, test_ps),
+  Neural = class_score(test_c$event, test_pn)
+)
+final_c
+roc_data <- data.frame(truth = test_c$event, p = test_pn)
+autoplot(roc_curve(roc_data, truth, p, event_level = "second"))
+```
